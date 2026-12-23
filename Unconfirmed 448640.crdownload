@@ -1,0 +1,49 @@
+import json
+import pickle
+import numpy as np
+import streamlit as st
+import tensorflow as tf
+from tensorflow.keras.preprocessing.sequence import pad_sequences
+import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+
+st.set_page_config(page_title="COVID-19 Sentiment Analysis", layout="centered")
+st.title("COVID-19 Tweet Sentiment Analysis")
+
+@st.cache_resource
+def load_artifacts():
+    with open("saved_models/label_encoder.pkl", "rb") as f:
+        le = pickle.load(f)
+    with open("saved_models/keras_tokenizer.pkl", "rb") as f:
+        tok = pickle.load(f)
+    with open("saved_models/sequence_config.json", "r") as f:
+        cfg = json.load(f)
+    rnn = tf.keras.models.load_model("saved_models/rnn_model.keras")
+    lstm = tf.keras.models.load_model("saved_models/lstm_model.keras")
+    bert_tok = AutoTokenizer.from_pretrained("saved_models/bert_sentiment_model")
+    bert = AutoModelForSequenceClassification.from_pretrained("saved_models/bert_sentiment_model")
+    bert.eval()
+    return le, tok, cfg["max_len"], rnn, lstm, bert_tok, bert
+
+le, tok, max_len, rnn, lstm, bert_tok, bert = load_artifacts()
+
+text = st.text_area("Enter a tweet or text:")
+model_choice = st.selectbox("Choose model", ["LSTM", "Simple RNN", "DistilBERT"])
+
+if st.button("Predict"):
+    if not text.strip():
+        st.warning("Please enter some text.")
+    else:
+        if model_choice in ["LSTM", "Simple RNN"]:
+            seq = pad_sequences(tok.texts_to_sequences([text.lower()]), maxlen=max_len, padding="post", truncating="post")
+            probs = (lstm if model_choice == "LSTM" else rnn).predict(seq, verbose=0)[0]
+        else:
+            inputs = bert_tok(text, return_tensors="pt", truncation=True, padding=True, max_length=128)
+            with torch.no_grad():
+                logits = bert(**inputs).logits
+                probs = torch.softmax(logits, dim=-1).numpy()[0]
+
+        pred_idx = int(np.argmax(probs))
+        st.success(f"Predicted Sentiment: {le.classes_[pred_idx]}")
+        st.write(f"Confidence: {probs[pred_idx]:.4f}")
+        st.bar_chart({cls: float(p) for cls, p in zip(le.classes_, probs)})
